@@ -1,0 +1,28 @@
+{
+  "name": "artifact-protocol",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Open core of ARTIFACT: the $ARTF token contract and the pure logic behind the Genesis artifacts, Quantum Forge and Quantum Echo.",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "compile": "hardhat compile",
+    "test:contracts": "hardhat test"
+  },
+  "dependencies": {
+    "viem": "^2.58.13"
+  },
+  "devDependencies": {
+    "@nomicfoundation/hardhat-toolbox-viem": "^5.0.7",
+    "@openzeppelin/contracts": "^5.6.1",
+    "@types/node": "^24.19.5",
+    "hardhat": "^3.25.0",
+    "typescript": "^5",
+    "vitest": "^5.1.2"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

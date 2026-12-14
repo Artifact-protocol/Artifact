@@ -1,0 +1,21 @@
+# Secrets and local settings
+.env
+.env.*
+!.env.example
+
+# Dependencies and build output
+node_modules/
+coverage/
+*.tsbuildinfo
+
+# Hardhat (root only, so src/artifacts/ is not ignored)
+/artifacts/
+/cache/
+/typechain-types/
+/ignition/deployments/
+
+# Editors and operating systems
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
