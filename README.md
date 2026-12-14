@@ -25,10 +25,40 @@ Network: **Robinhood Chain** (EVM).
 
 ## What this repository contains
 
-This is the open part of ARTIFACT. The project is in early development, so the repository starts small and grows as each piece ships:
+This is the open core of ARTIFACT: the `$ARTF` token contract and the pure logic that decides what a configuration may do, how it is checked before anything is signed, and how Quantum Echo simulates its alternatives. Every module here is plain TypeScript with no database, server or wallet code, so it can be read and tested on its own. The web app, API and database stay in a private repository.
 
-- [ ] `$ARTF` token contract, with tests and CI
-- [ ] Deployed contract address and explorer verification, added here after deployment
+| Path | What it is |
+| --- | --- |
+| `contracts/ArtifactToken.sol` | `$ARTF`: plain ERC-20, fixed supply of 1,000,000,000 minted once. No owner, mint, burn, pause or upgrade |
+| `src/artifacts/`, `src/config/artifacts.ts` | The six Genesis artifact modules and their status |
+| `src/lib/compatibility.ts` | Which artifacts may be combined in one configuration |
+| `src/lib/aegis-guard.ts`, `src/lib/risk-limits.ts` | THE AEGIS: drawdown, slippage, exposure, gas and price-guard checks on every swap before it is sent |
+| `src/lib/allocation.ts` | THE PRISM: target percentage per asset, validated against the exposure limit |
+| `src/lib/workflow.ts` | THE GAUNTLET: ordered swap steps, each a share of the balance held at that step |
+| `src/lib/chronos.ts` | THE CHRONOS: schedules and pool-price conditions (reminders only, it never signs) |
+| `src/lib/singularity.ts` | THE SINGULARITY: simulated annealing over a QUBO-style penalty energy, checked against an exhaustive search |
+| `src/lib/review.ts`, `src/lib/execution.ts` | The execution plan and the Uniswap V3 swap proposal that THE AEGIS checks |
+| `src/lib/echo*.ts` | Quantum Echo: the four alternative realities, a SHA-256 seal recorded before evaluation, swap simulation with Uniswap V3 math, comparison and insights |
+
+Values that need on-chain data (quotes, gas prices, pool prices) are passed in by the caller, so every function gives the same output for the same input.
+
+Planned:
+
+- [ ] Mainnet `$ARTF` contract address and explorer verification, added here after the mainnet deployment
+
+## Getting started
+
+Requires Node.js 22 or newer.
+
+```bash
+npm install
+npm test                # unit tests for the TypeScript modules (Vitest)
+npm run compile         # compile the contract (also writes its TypeScript types)
+npm run typecheck
+npm run test:contracts  # Hardhat tests for $ARTF
+```
+
+The deployer key is never stored in this repository. To deploy to Robinhood Chain testnet, keep it in the encrypted Hardhat keystore (`npx hardhat keystore set ARTIFACT_DEPLOYER_PRIVATE_KEY`) and run `npx hardhat ignition deploy ignition/modules/ArtifactToken.ts --network robinhoodTestnet`.
 
 ## Principles
 
