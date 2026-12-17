@@ -5,11 +5,12 @@ import type { ObjectiveKey } from "./objectives";
  * THE SINGULARITY optimizer. The ONLY place for its search space, scenarios, weights and texts.
  *
  * - Quantum-inspired, on ordinary computers: simulated annealing over a QUBO-style penalty energy (one bit per
- *   artifact, one choice of allocation step). It runs in the Operator's browser. It does not use a quantum computer
+ *   artifact, one choice of allocation step). It runs on the server as a NEXUS compute job. It does not use a quantum computer
  *   and claims no quantum advantage.
  * - It searches an artifact combination plus THE PRISM allocation targets (ETH / USDG, in steps below). The artifacts
- *   already chosen in the draft are kept; it may only ADD artifacts the Operator owns and can activate (never THE
- *   REACTOR while it is locked). THE GAUNTLET and THE SINGULARITY are always in the result.
+ *   already chosen in the draft are kept; it may only ADD artifacts the Operator owns and can activate. It never
+ *   adds THE REACTOR (locked without a yield integration, and never added where it is integrated, because vault
+ *   earnings are not modelled); a REACTOR already in the draft is kept. THE GAUNTLET and THE SINGULARITY are always in the result.
  * - Every result must pass the compatibility rules, THE AEGIS exposure limit per asset and the
  *   network fee limit; with the drawdown objective, also the drawdown limit in the falling-price scenario.
  * - There is no price history and no oracle, so nothing is forecast. The objectives are scored with fixed price
@@ -67,7 +68,7 @@ export const SINGULARITY_HELP =
   "THE SINGULARITY suggests artifacts to add and a capital split for your objective and limits. It keeps the artifacts you chose. Nothing is saved until you press Save.";
 
 export const METHOD_NOTE =
-  "Quantum-inspired: simulated annealing, run on ordinary computers in your browser. It does not use a quantum computer.";
+  "Quantum-inspired: simulated annealing, run on ordinary computers (ARTIFACT's server). It does not use a quantum computer.";
 
 export const ESTIMATE_NOTE =
   "Scores are estimates from fixed price scenarios and estimated costs, not a forecast or a guarantee. Results can be negative.";

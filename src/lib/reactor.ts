@@ -1,10 +1,12 @@
+import { getAsset, REACTOR_HOLDING, type HoldingKey } from "@/config/assets";
 import type { ArtifactKey } from "@/artifacts/module";
 import { getArtifact, MODULE_STATUS_LABEL } from "@/config/artifacts";
+import { AUTOMATION_INFRASTRUCTURE, CHRONOS_LIMITED_LABEL, CHRONOS_LIMITED_NOTE } from "@/config/chronos";
 import { activeNetworkKey, type NetworkKey } from "@/config/networks";
-import { REACTOR_STATUS_LABEL, REACTOR_UNAVAILABLE_NOTE, YIELD_INTEGRATIONS } from "@/config/reactor";
+import { REACTOR_STATUS_LABEL, REACTOR_UNAVAILABLE_NOTE, YIELD_INTEGRATIONS, type YieldIntegration } from "@/config/reactor";
 
 /** The yield integration on a network, or null when none is supported. */
-export function yieldIntegration(network: NetworkKey = activeNetworkKey): { name: string } | null {
+export function yieldIntegration(network: NetworkKey = activeNetworkKey): YieldIntegration | null {
   return YIELD_INTEGRATIONS[network];
 }
 
@@ -31,5 +33,21 @@ export function activationError(artifacts: readonly ArtifactKey[], network: Netw
 
 /** The status shown on an artifact card: "Integration not yet available" when it cannot be activated. */
 export function artifactStatusLabel(key: ArtifactKey, network: NetworkKey = activeNetworkKey): string {
-  return canActivate(key, network) ? MODULE_STATUS_LABEL[getArtifact(key).module.status] : REACTOR_STATUS_LABEL;
+  if (!canActivate(key, network)) return REACTOR_STATUS_LABEL;
+  if (artifactLimitNote(key, network)) return CHRONOS_LIMITED_LABEL;
+  return MODULE_STATUS_LABEL[getArtifact(key).module.status];
+}
+
+/**
+ * What an artifact that can be activated still cannot do on a network, or null: THE CHRONOS without supported
+ * automation infrastructure only marks Machines Due, so its card says "Limited · reminders only".
+ */
+export function artifactLimitNote(key: ArtifactKey, network: NetworkKey = activeNetworkKey): string | null {
+  return key === "CHRONOS" && AUTOMATION_INFRASTRUCTURE[network] === null ? CHRONOS_LIMITED_NOTE : null;
+}
+
+/** Decimals of a holding: an asset's, or the vault's shares for REACTOR (18 when there is no integration). */
+export function holdingDecimals(key: HoldingKey, network: NetworkKey = activeNetworkKey): number {
+  if (key === REACTOR_HOLDING) return yieldIntegration(network)?.shareDecimals ?? 18;
+  return getAsset(key, network).decimals;
 }

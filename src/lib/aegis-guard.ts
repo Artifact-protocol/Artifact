@@ -1,4 +1,5 @@
-import type { AssetKey } from "@/config/assets";
+import { REACTOR_HOLDING, type AssetKey, type HoldingKey } from "@/config/assets";
+import { VAULT_PREVIEW_TOLERANCE_BPS } from "@/config/reactor";
 import { formatBps, formatGasFee, type RiskLimits } from "@/lib/risk-limits";
 
 /**
@@ -9,10 +10,17 @@ import { formatBps, formatGasFee, type RiskLimits } from "@/lib/risk-limits";
  * every reason is returned. Pure: no network, no wallet, no clock.
  */
 
-/** A spot swap prepared for the Operator to sign. Amounts are in each asset's smallest units. */
+/**
+ * A spot swap, or THE REACTOR vault deposit / withdraw, prepared for the Operator to sign. Amounts are in each
+ * asset's smallest units; REACTOR = vault shares.
+ */
 export type ProposedSwap = {
-  sellAsset: AssetKey;
-  buyAsset: AssetKey;
+  /** "vault": THE REACTOR deposit or withdraw. Left out = "swap". */
+  kind?: "swap" | "vault";
+  /** Vault only: why the vault cannot be used right now (wrong asset, access gate, unreadable), or null. */
+  vaultProblem?: string | null;
+  sellAsset: HoldingKey;
+  buyAsset: HoldingKey;
   /** The configuration's capital asset. A swap buying it is not held to the exposure limit. */
   capitalAsset: AssetKey;
   sellAmount: bigint;
@@ -47,7 +55,8 @@ export type ViolationCode =
   | "GAS_FEE"
   | "BALANCE"
   | "DRAWDOWN"
-  | "EXPOSURE";
+  | "EXPOSURE"
+  | "VAULT";
 
 export type Violation = { code: ViolationCode; message: string };
 
@@ -63,6 +72,11 @@ function ratioBps(a: bigint, b: bigint): bigint {
 
 function pct(bps: bigint | number): string {
   return `${formatBps(Number(bps))}%`;
+}
+
+/** "USDG", or "THE REACTOR position" for vault shares. */
+function holdingName(key: HoldingKey): string {
+  return key === REACTOR_HOLDING ? "THE REACTOR position" : key;
 }
 
 /** Every limit the proposed swap breaks; an empty list means it may be sent. */
@@ -86,9 +100,25 @@ export function checkTransaction(limits: RiskLimits, swap: ProposedSwap): GuardR
   }
 
   const violations: Violation[] = [];
+  const vault = swap.kind === "vault";
+
+  // THE REACTOR: the vault must be usable, and what it previews may be at most VAULT_PREVIEW_TOLERANCE_BPS below
+  // what its own share price gives. ERC-4626 calls take no minimum, so this replaces the slippage and price checks.
+  if (vault) {
+    if (swap.vaultProblem) violations.push({ code: "VAULT", message: swap.vaultProblem });
+    if (swap.quotedBuyAmount < swap.referenceBuyAmount) {
+      const below = ratioBps(swap.referenceBuyAmount - swap.quotedBuyAmount, swap.referenceBuyAmount);
+      if (below > BigInt(VAULT_PREVIEW_TOLERANCE_BPS)) {
+        violations.push({
+          code: "VAULT",
+          message: `The vault's preview is ${pct(below)} below its share price; at most ${pct(VAULT_PREVIEW_TOLERANCE_BPS)} is allowed.`,
+        });
+      }
+    }
+  }
 
   // Slippage: how far below the quote the transaction lets the result fall.
-  if (swap.minBuyAmount < swap.quotedBuyAmount) {
+  if (!vault && swap.minBuyAmount < swap.quotedBuyAmount) {
     const slippage = ratioBps(swap.quotedBuyAmount - swap.minBuyAmount, swap.quotedBuyAmount);
     if (slippage > BigInt(limits.maxSlippageBps)) {
       violations.push({
@@ -104,7 +134,7 @@ export function checkTransaction(limits: RiskLimits, swap: ProposedSwap): GuardR
       ? swap.quotedBuyAmount - swap.referenceBuyAmount
       : swap.referenceBuyAmount - swap.quotedBuyAmount;
   const deviation = ratioBps(gap, swap.referenceBuyAmount);
-  if (gap > ZERO && deviation > BigInt(limits.maxPriceDeviationBps)) {
+  if (!vault && gap > ZERO && deviation > BigInt(limits.maxPriceDeviationBps)) {
     violations.push({
       code: "PRICE_DEVIATION",
       message: `The quoted price is ${pct(deviation)} away from the reference price; your price guard allows at most ${pct(limits.maxPriceDeviationBps)}.`,
@@ -126,7 +156,13 @@ export function checkTransaction(limits: RiskLimits, swap: ProposedSwap): GuardR
   } else {
     const ethNeeded = swap.estimatedGasFeeWei + (swap.sellAsset === "ETH" ? swap.sellAmount : ZERO);
     if (swap.sellAsset !== "ETH" && swap.sellAmount > sellBalance) {
-      violations.push({ code: "BALANCE", message: `Your ${swap.sellAsset} balance no longer covers this transaction.` });
+      violations.push({
+        code: "BALANCE",
+        message:
+          swap.sellAsset === REACTOR_HOLDING
+            ? "Your wallet's vault shares no longer cover this withdrawal."
+            : `Your ${swap.sellAsset} balance no longer covers this transaction.`,
+      });
     }
     if (ethNeeded > eth) {
       violations.push({
@@ -156,7 +192,7 @@ export function checkTransaction(limits: RiskLimits, swap: ProposedSwap): GuardR
   if (swap.buyAsset !== swap.capitalAsset && exposure > BigInt(limits.maxAssetExposureBps)) {
     violations.push({
       code: "EXPOSURE",
-      message: `${swap.buyAsset} would be ${pct(exposure)} of the Machine's value; your exposure limit is ${pct(limits.maxAssetExposureBps)}.`,
+      message: `${holdingName(swap.buyAsset)} would be ${pct(exposure)} of the Machine's value; your exposure limit is ${pct(limits.maxAssetExposureBps)}.`,
     });
   }
 

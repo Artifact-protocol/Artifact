@@ -37,7 +37,7 @@ const STRUCTURAL_WEIGHT = 10;
 const WEI_PER_ETH = BigInt(10) ** BigInt(18);
 const ZERO = BigInt(0);
 
-/** What the market looks like right now, read live in the browser. null = could not be read. */
+/** What the market looks like right now, read live (by the server). null = could not be read. */
 export type MarketSnapshot = {
   /** Network fee per gas, in wei. */
   feePerGasWei: bigint | null;
@@ -228,7 +228,9 @@ export function prepare(input: OptimizerInput): Prepared {
   if (feeUnits === null) return { ok: false, error: "The pool price could not be read. Try again." };
 
   const base = inGenesisOrder([...input.keep, ...ALWAYS_INCLUDED]);
-  const optional = inGenesisOrder(input.owned).filter((key) => !base.includes(key) && canActivate(key, network));
+  // THE REACTOR is never added by the optimizer: it does not model vault earnings. A REACTOR
+  // already in the draft is kept.
+  const optional = inGenesisOrder(input.owned).filter((key) => !base.includes(key) && key !== "REACTOR" && canActivate(key, network));
   // Fee as a share of the capital; above 100% is capped so the number stays readable.
   const gasCostBpsIfSwap = Math.min(Number((feeUnits * BigInt(1_000_000)) / input.capital.units) / 100, ALLOCATION_TOTAL_BPS);
   return {

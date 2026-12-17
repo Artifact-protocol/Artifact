@@ -17,6 +17,7 @@ We aim to acknowledge reports within 3 business days and will keep you updated u
 
 In scope:
 - smart contracts in this repository, including the `$ARTF` token contract
+- the TypeScript modules in `src/`, especially THE AEGIS transaction checks and the Quantum Echo seal
 - deployed contracts whose addresses are listed in the README
 
 Out of scope:

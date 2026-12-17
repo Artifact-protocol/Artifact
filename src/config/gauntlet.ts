@@ -13,8 +13,20 @@
  * Stored in FinancialConfiguration.definition.workflow, so never rename a key or an action.
  */
 
-/** The actions a step can take. Only spot swaps in V1. */
-export const WORKFLOW_ACTIONS = ["SWAP"] as const;
+/**
+ * The actions a step can take: a spot swap, or (only with THE REACTOR on a network with a yield integration)
+ * a deposit of the Machine's USDG into THE REACTOR's vault or a withdrawal from the Machine's REACTOR position.
+ */
+export const WORKFLOW_ACTIONS = ["SWAP", "DEPOSIT", "WITHDRAW"] as const;
+
+/** THE REACTOR's vault actions. */
+export const VAULT_ACTIONS = ["DEPOSIT", "WITHDRAW"] as const;
+
+export type VaultAction = (typeof VAULT_ACTIONS)[number];
+
+export function isVaultAction(value: unknown): value is VaultAction {
+  return typeof value === "string" && (VAULT_ACTIONS as readonly string[]).includes(value);
+}
 
 export type WorkflowAction = (typeof WORKFLOW_ACTIONS)[number];
 
@@ -23,7 +35,11 @@ export function isWorkflowAction(value: unknown): value is WorkflowAction {
 }
 
 /** Labels shown to people. */
-export const WORKFLOW_ACTION_LABELS: Record<WorkflowAction, string> = { SWAP: "Swap" };
+export const WORKFLOW_ACTION_LABELS: Record<WorkflowAction, string> = {
+  SWAP: "Swap",
+  DEPOSIT: "Deposit to THE REACTOR",
+  WITHDRAW: "Withdraw from THE REACTOR",
+};
 
 /** The most steps an Operator can add (the locked PRISM step is not counted). */
 export const MAX_WORKFLOW_STEPS = 5;
