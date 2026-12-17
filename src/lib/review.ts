@@ -1,9 +1,11 @@
-import { ASSET_KEYS, getAsset, type AssetKey } from "@/config/assets";
+import { getAsset, HOLDING_KEYS, isAssetKey, REACTOR_HOLDING, type AssetKey, type HoldingKey } from "@/config/assets";
 import { STEP_PERCENT_MAX_BPS, type WorkflowAction } from "@/config/gauntlet";
 import { ALLOCATION_TOTAL_BPS } from "@/config/prism";
+import { VAULT_DEPOSIT_GAS_UNITS, VAULT_WITHDRAW_GAS_UNITS, type YieldIntegration } from "@/config/reactor";
 import { APPROVAL_GAS_UNITS, FEE_DISPLAY_DECIMALS, SWAP_GAS_UNITS } from "@/config/review";
 import { parseAllocation, splitCapital, type AllocationTargets } from "@/lib/allocation";
 import { parseAmount, type ConfigurationView } from "@/lib/configuration";
+import { yieldIntegration } from "@/lib/reactor";
 import { parseRiskLimits, type RiskLimits, type RiskLimitsView } from "@/lib/risk-limits";
 import { parseWorkflow, startingHoldings, type WorkflowStep } from "@/lib/workflow";
 
@@ -22,6 +24,8 @@ export type ReviewInput = {
   steps: WorkflowStep[];
   limits: RiskLimits;
   limitsSource: RiskLimitsView["source"];
+  /** THE REACTOR's vault when the Machine has THE REACTOR and the network has an integration; otherwise null. */
+  reactor?: YieldIntegration | null;
 };
 
 /**
@@ -29,13 +33,16 @@ export type ReviewInput = {
  * - exact: known from the capital alone.
  * - share: a percentage of what the configuration holds of the asset at that point, which includes what the listed
  *   earlier steps (1-based) receive; that is only known from their quotes at execution.
+ * - position (THE REACTOR withdraw): a percentage of the Machine's REACTOR position, read from its execution
+ *   history at execution, plus what the listed earlier deposit steps receive.
  */
 export type SellAmount =
   | { kind: "exact"; units: bigint }
-  | { kind: "share"; percentBps: number; receivedInSteps: number[]; knownUnits: bigint };
+  | { kind: "share"; percentBps: number; receivedInSteps: number[]; knownUnits: bigint }
+  | { kind: "position"; percentBps: number; receivedInSteps: number[] };
 
 export type PlannedTransaction = {
-  kind: "approval" | "swap";
+  kind: "approval" | "swap" | "deposit" | "withdraw";
   gasUnits: bigint;
   /** Estimated fee in wei, or null when the fee per gas could not be read. */
   feeWei: bigint | null;
@@ -49,18 +56,20 @@ export type PlannedStep = {
   /** "prism": a swap from THE PRISM split; "gauntlet": one of the Operator's workflow steps. */
   source: "prism" | "gauntlet";
   action: WorkflowAction;
-  sell: AssetKey;
-  buy: AssetKey;
+  sell: HoldingKey;
+  buy: HoldingKey;
   /** The step's own percentage (THE PRISM: the target share of the capital). */
   percentBps: number;
   sellAmount: SellAmount;
-  /** The amount received is never known before the quote at execution. */
-  received: "quote";
+  /** The amount received is never known before the quote (swap) or the vault's preview (THE REACTOR) at execution. */
+  received: "quote" | "preview";
   transactions: PlannedTransaction[];
 };
 
 export type ReviewPlan = {
   capital: ReviewInput["capital"];
+  /** THE REACTOR's vault, or null. */
+  reactor: YieldIntegration | null;
   steps: PlannedStep[];
   limits: RiskLimits;
   limitsSource: RiskLimitsView["source"];
@@ -100,7 +109,11 @@ export function reviewInputFromView(view: ConfigurationView): ReviewInputCheck {
     allocation = parsed.targets;
   }
 
-  const workflow = parseWorkflow(view.workflow ?? [], startingHoldings(view.capital.asset, allocation));
+  // THE REACTOR's vault steps need THE REACTOR in the Machine and an integration on this network.
+  const reactor = view.artifacts?.includes("REACTOR") ? yieldIntegration() : null;
+  const workflow = parseWorkflow(view.workflow ?? [], startingHoldings(view.capital.asset, allocation), {
+    reactorAsset: reactor?.asset ?? null,
+  });
   if (!workflow.ok) return { ok: false, error: "This Machine's workflow cannot be read. Edit it in Quantum Forge first." };
 
   return {
@@ -111,6 +124,7 @@ export function reviewInputFromView(view: ConfigurationView): ReviewInputCheck {
       steps: workflow.steps,
       limits: limitCheck.limits,
       limitsSource: view.riskLimits.source,
+      reactor,
     },
   };
 }
@@ -118,10 +132,28 @@ export function reviewInputFromView(view: ConfigurationView): ReviewInputCheck {
 /** What the configuration holds of one asset while the plan is followed. */
 type Holding = { knownUnits: bigint; receivedInSteps: number[] };
 
-function transactionsFor(sell: AssetKey, feePerGasWei: bigint | null, limits: RiskLimits): PlannedTransaction[] {
-  const kinds: PlannedTransaction["kind"][] = getAsset(sell).kind === "erc20" ? ["approval", "swap"] : ["swap"];
+const GAS_UNITS: Record<PlannedTransaction["kind"], bigint> = {
+  approval: APPROVAL_GAS_UNITS,
+  swap: SWAP_GAS_UNITS,
+  deposit: VAULT_DEPOSIT_GAS_UNITS,
+  withdraw: VAULT_WITHDRAW_GAS_UNITS,
+};
+
+/**
+ * The transactions of one step: a swap (after a token approval when it sells a token); THE REACTOR deposit (after a
+ * token approval for the vault); THE REACTOR withdraw (a redeem of the Operator's own shares: no approval).
+ */
+function transactionsFor(
+  action: WorkflowAction,
+  sell: HoldingKey,
+  feePerGasWei: bigint | null,
+  limits: RiskLimits,
+): PlannedTransaction[] {
+  const main: PlannedTransaction["kind"] = action === "DEPOSIT" ? "deposit" : action === "WITHDRAW" ? "withdraw" : "swap";
+  const approval = isAssetKey(sell) && getAsset(sell).kind === "erc20";
+  const kinds: PlannedTransaction["kind"][] = approval ? ["approval", main] : [main];
   return kinds.map((kind) => {
-    const gasUnits = kind === "approval" ? APPROVAL_GAS_UNITS : SWAP_GAS_UNITS;
+    const gasUnits = GAS_UNITS[kind];
     const feeWei = feePerGasWei === null ? null : gasUnits * feePerGasWei;
     return { kind, gasUnits, feeWei, overFeeLimit: feeWei !== null && feeWei > limits.maxGasFeeWei };
   });
@@ -135,8 +167,8 @@ function transactionsFor(sell: AssetKey, feePerGasWei: bigint | null, limits: Ri
  */
 export function buildReviewPlan(input: ReviewInput, feePerGasWei: bigint | null): ReviewPlan {
   const holdings = Object.fromEntries(
-    ASSET_KEYS.map((asset) => [asset, { knownUnits: BigInt(0), receivedInSteps: [] } as Holding]),
-  ) as Record<AssetKey, Holding>;
+    HOLDING_KEYS.map((key) => [key, { knownUnits: BigInt(0), receivedInSteps: [] } as Holding]),
+  ) as Record<HoldingKey, Holding>;
   const steps: PlannedStep[] = [];
 
   const shares = input.allocation
@@ -157,7 +189,7 @@ export function buildReviewPlan(input: ReviewInput, feePerGasWei: bigint | null)
       percentBps: share.targetBps,
       sellAmount: { kind: "exact", units: share.units },
       received: "quote",
-      transactions: transactionsFor(input.capital.asset, feePerGasWei, input.limits),
+      transactions: transactionsFor("SWAP", input.capital.asset, feePerGasWei, input.limits),
     });
     holdings[share.asset].receivedInSteps.push(number);
   }
@@ -168,9 +200,11 @@ export function buildReviewPlan(input: ReviewInput, feePerGasWei: bigint | null)
     const percent = BigInt(step.percentBps);
     const soldKnown = (from.knownUnits * percent) / BPS;
     const sellAmount: SellAmount =
-      from.receivedInSteps.length === 0
-        ? { kind: "exact", units: soldKnown }
-        : { kind: "share", percentBps: step.percentBps, receivedInSteps: [...from.receivedInSteps], knownUnits: from.knownUnits };
+      step.sell === REACTOR_HOLDING
+        ? { kind: "position", percentBps: step.percentBps, receivedInSteps: [...from.receivedInSteps] }
+        : from.receivedInSteps.length === 0
+          ? { kind: "exact", units: soldKnown }
+          : { kind: "share", percentBps: step.percentBps, receivedInSteps: [...from.receivedInSteps], knownUnits: from.knownUnits };
     steps.push({
       number,
       source: "gauntlet",
@@ -179,8 +213,8 @@ export function buildReviewPlan(input: ReviewInput, feePerGasWei: bigint | null)
       buy: step.buy,
       percentBps: step.percentBps,
       sellAmount,
-      received: "quote",
-      transactions: transactionsFor(step.sell, feePerGasWei, input.limits),
+      received: step.action === "SWAP" ? "quote" : "preview",
+      transactions: transactionsFor(step.action, step.sell, feePerGasWei, input.limits),
     });
     if (step.percentBps >= STEP_PERCENT_MAX_BPS) {
       holdings[step.sell] = { knownUnits: BigInt(0), receivedInSteps: [] };
@@ -193,6 +227,7 @@ export function buildReviewPlan(input: ReviewInput, feePerGasWei: bigint | null)
   const transactions = steps.flatMap((s) => s.transactions);
   return {
     capital: input.capital,
+    reactor: input.reactor ?? null,
     steps,
     limits: input.limits,
     limitsSource: input.limitsSource,

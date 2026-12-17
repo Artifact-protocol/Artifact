@@ -1,3 +1,5 @@
+import type { NetworkKey } from "@/config/networks";
+
 /**
  * Quantum Echo V1. The ONLY place for its realities, the rules that make the alternatives, and
  * its texts.
@@ -83,8 +85,12 @@ export const ECHO_PANEL_HELP =
 export const ECHO_DISCLAIMER =
   "Simulated results are separate from your actual results. Quantum Echo does not guarantee profitable outcomes or predict the future.";
 export const ECHO_EMPTY = "No active Machines. Activate a saved Machine in Quantum Forge to create its Echo.";
+/**
+ * An active Machine without an Echo: its access level's Quantum Echo capacity was full when it was activated, or
+ * it was activated before Quantum Echo existed.
+ */
 export const ECHO_MISSING =
-  "No Echo recorded for this Machine (for example, it was activated before Quantum Echo existed). Deactivate and activate it again to create one.";
+  "No Echo recorded for this Machine. This happens when your access level's Quantum Echo capacity was full when it was activated, or when it was activated before Quantum Echo existed. Deactivate and activate it again to record one when capacity is free.";
 export const ECHO_CHANGED_NOTE =
   "This Machine was edited after this Echo was created. The Echo still shows the Machine as it was activated.";
 export const REAL_CAPITAL_LABEL = "Real capital";
@@ -158,11 +164,33 @@ export const EVALUATION_PHASE_LABELS = {
  */
 /** The server reads the chain for new price data at most this often. */
 export const PRICE_SYNC_MIN_INTERVAL_MS = 30_000;
+/**
+ * Only the pool's state after the last Swap event of each bucket of this length is stored (about 1.2 million
+ * mainnet events per week → about 10,080 stored points). Exit rules and drawdown are therefore
+ * checked once per minute; a move that starts and ends inside one minute is not seen. Live reads are always stored.
+ */
+export const PRICE_POINT_BUCKET_MS = 60_000;
 /** A live read of the pool and fee per gas is stored when the last one is older than this. */
 export const LIVE_POINT_INTERVAL_MS = 15 * 60_000;
-/** Swap events are read in ranges of this many blocks, at most this many ranges per read. */
-export const LOG_SCAN_CHUNK_BLOCKS = BigInt(500_000);
+/**
+ * Swap events are read in ranges of at most this many blocks per network, at most LOG_SCAN_MAX_CHUNKS ranges per read.
+ * The public RPC refuses a range with more than 10,000 events; the mainnet venue pool has about two swaps per second
+ * (measured), so its ranges are small. A refused range is halved and tried again, down to one block.
+ */
+export const LOG_SCAN_CHUNK_BLOCKS: Record<NetworkKey, bigint> = { testnet: BigInt(500_000), mainnet: BigInt(5_000) };
 export const LOG_SCAN_MAX_CHUNKS = 20;
+/** At most this many refused ranges per read before trying again on a later read. */
+export const LOG_SCAN_MAX_REFUSALS = 16;
+/** A read stops starting new ranges after this long, so a request never waits too long; it continues on a later read. */
+export const LOG_SCAN_TIME_BUDGET_MS = 15_000;
+/**
+ * Block times of Swap events: read exactly for up to BLOCK_TIME_EXACT_MAX event blocks per range, otherwise read at
+ * anchor blocks this many blocks apart and interpolated between them (src/lib/block-times.ts).
+ */
+export const BLOCK_TIME_ANCHOR_SPACING = BigInt(64);
+export const BLOCK_TIME_EXACT_MAX = 50;
+/** Block reads sent at the same time. */
+export const BLOCK_TIME_CONCURRENCY = 8;
 /** How often the panel asks for the simulations again while it is open. */
 export const SIMULATION_REFRESH_MS = 60_000;
 

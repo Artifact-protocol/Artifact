@@ -17,7 +17,8 @@
 export const EXECUTION_STATUSES = ["pending", "confirmed", "failed", "not-found"] as const;
 export type ExecutionStatus = (typeof EXECUTION_STATUSES)[number];
 
-export const EXECUTION_KINDS = ["swap", "approval"] as const;
+/** "deposit" / "withdraw": THE REACTOR vault actions. */
+export const EXECUTION_KINDS = ["swap", "approval", "deposit", "withdraw"] as const;
 export type ExecutionKind = (typeof EXECUTION_KINDS)[number];
 
 /** A pending transaction with no receipt after this long becomes "not-found". */
@@ -39,10 +40,15 @@ export const STATUS_TEXT: Record<ExecutionStatus, StatusText> = {
   "not-found": { label: "not found", tone: "slate" },
 };
 
-export const KIND_LABEL: Record<ExecutionKind, string> = { swap: "Swap", approval: "Token approval" };
+export const KIND_LABEL: Record<ExecutionKind, string> = {
+  swap: "Swap",
+  approval: "Token approval",
+  deposit: "THE REACTOR deposit",
+  withdraw: "THE REACTOR withdrawal",
+};
 
 export const HISTORY_HELP =
-  "Every transaction you sent (swaps and token approvals), checked on-chain by the server. Pending transactions are checked again automatically until they are confirmed or failed.";
+  "Every transaction you sent (swaps, token approvals and THE REACTOR deposits and withdrawals), checked on-chain by the server. Pending transactions are checked again automatically until they are confirmed or failed.";
 
 export const PENDING_NOTE = "Waiting for the network. Checked again every few seconds while this page is open.";
 

@@ -61,6 +61,15 @@ export const AUTOMATION_INFRASTRUCTURE: Record<NetworkKey, { name: string } | nu
 export const CHRONOS_HELP =
   "Set when this Machine should run: a time, a repeating interval, price conditions, or a mix. When everything is met, ARTIFACT marks it Due while the app is open. You still review it and sign every transaction yourself, and THE AEGIS checks each swap.";
 
+/**
+ * The status of THE CHRONOS on its artifact card where no automation infrastructure is supported (partial features are
+ * labeled Limited). The artifact's function text stays word for word.
+ */
+export const CHRONOS_LIMITED_LABEL = "Limited · reminders only";
+
+export const CHRONOS_LIMITED_NOTE =
+  "On this network THE CHRONOS only marks a Machine Due when its schedule or price conditions are met. Nothing runs on its own: you review and sign every transaction yourself.";
+
 export const NO_AUTOMATION_NOTE =
   "Automatic execution: not available on this network. No supported automation infrastructure exists here yet, so nothing is ever sent without your signature.";
 

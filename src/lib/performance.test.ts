@@ -57,7 +57,9 @@ describe("configuration performance", () => {
     );
     expect(p.runs).toBe(1);
     expect(p.holdings.USDG).toBe(BigInt(50) * E6);
-    expect(p.holdings.ETH).toBe(E18 / BigInt(50) - E18 / BigInt(10_000));
+    // Fees are paid from the wallet's ETH and kept apart from what the run holds.
+    expect(p.holdings.ETH).toBe(E18 / BigInt(50));
+    expect(p.feesWei).toBe(E18 / BigInt(10_000));
     const value = p.value!;
     expect(Number(value.starting)).toBe(100_000_000);
     // 50 + 40 − 0.2 = 89.8 USDG (allow rounding of the integer square root)
@@ -79,7 +81,7 @@ describe("configuration performance", () => {
     expect(p.runs).toBe(2);
     expect(p.openTransactions).toBe(2);
     expect(p.startingCapital.USDG).toBe(BigInt(200) * E6);
-    expect(p.holdings.ETH).toBe(BigInt(-5));
+    expect(p.holdings.ETH).toBe(BigInt(0));
     expect(p.feesWei).toBe(BigInt(5));
     expect(p.value).toBeNull();
   });

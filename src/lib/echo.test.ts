@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { YIELD_INTEGRATIONS } from "@/config/reactor";
 import type { ArtifactKey } from "@/artifacts/module";
 import { ARTIFACT_KEYS } from "@/config/artifacts";
 import {
@@ -27,6 +28,15 @@ import {
 } from "./echo";
 import { DEFAULT_RISK_LIMITS, toStoredRiskLimits } from "./risk-limits";
 import type { WorkflowStep } from "./workflow";
+
+// These tests describe a network without a yield integration; a test that needs
+// THE REACTOR turned on sets YIELD_INTEGRATIONS.testnet itself.
+const yieldIntegrationsAtStart = { ...YIELD_INTEGRATIONS };
+beforeEach(() => {
+  YIELD_INTEGRATIONS.testnet = null;
+  YIELD_INTEGRATIONS.mainnet = null;
+});
+afterEach(() => Object.assign(YIELD_INTEGRATIONS, yieldIntegrationsAtStart));
 
 const GWEI = BigInt(1_000_000_000);
 const PRICE = BigInt(3_000_000_000); // 3000 USDG per ETH, in USDG smallest units

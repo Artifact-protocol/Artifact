@@ -1,5 +1,5 @@
 import { decodeEventLog, encodeFunctionData, parseAbi, type Address, type Hex } from "viem";
-import type { AssetKey, SupportedAsset } from "@/config/assets";
+import { REACTOR_HOLDING, type AssetKey, type HoldingKey, type SupportedAsset } from "@/config/assets";
 import { ROUTER_ADDRESS_THIS, type SwapVenue } from "@/config/execution";
 import { STEP_PERCENT_MAX_BPS } from "@/config/gauntlet";
 import type { ProposedSwap } from "@/lib/aegis-guard";
@@ -72,13 +72,34 @@ export function minBuyAmount(quoted: bigint, maxSlippageBps: number): bigint {
   return quoted - (quoted * BigInt(maxSlippageBps)) / BPS;
 }
 
-/** What the configuration holds of each asset while it executes, from the capital and actual swap results. */
-export type Holdings = Record<AssetKey, bigint>;
+/**
+ * What the configuration holds of each asset while it executes, from the capital and actual swap results; REACTOR =
+ * shares of THE REACTOR's vault, from the Machine's earlier deposits and this run's.
+ */
+export type Holdings = Record<HoldingKey, bigint>;
 
-export function startingHoldingsFor(capital: { asset: AssetKey; units: bigint }, assets: readonly AssetKey[]): Holdings {
-  const holdings = Object.fromEntries(assets.map((a) => [a, ZERO])) as Holdings;
+/** `keys` that are not filled start at 0; REACTOR shares start at `reactorShares` (the Machine's position). */
+export function startingHoldingsFor(
+  capital: { asset: AssetKey; units: bigint },
+  keys: readonly HoldingKey[],
+  reactorShares: bigint = ZERO,
+): Holdings {
+  const holdings = Object.fromEntries([...keys, REACTOR_HOLDING].map((a) => [a, ZERO])) as Holdings;
   holdings[capital.asset] = capital.units;
+  holdings[REACTOR_HOLDING] = reactorShares;
   return holdings;
+}
+
+/**
+ * THE REACTOR vault's share price: `shares` shares are worth `assets` units of `asset` (convertToAssets, read
+ * from the vault). Quantum Echo uses a fixed price (vault earnings are not simulated).
+ */
+export type VaultRate = { asset: AssetKey; assets: bigint; shares: bigint };
+
+/** Shares in asset units at the vault's share price, rounded down; 0 without a rate. */
+export function sharesToAssets(shares: bigint, vault: VaultRate | null | undefined): bigint {
+  if (!vault || shares <= ZERO || vault.shares <= ZERO) return ZERO;
+  return (shares * vault.assets) / vault.shares;
 }
 
 /**
@@ -95,26 +116,33 @@ export function sellUnitsFor(step: PlannedStep, holdings: Holdings): bigint {
   return (held * BigInt(step.percentBps)) / BPS;
 }
 
-export function applySwap(holdings: Holdings, sell: AssetKey, buy: AssetKey, sold: bigint, received: bigint): Holdings {
+export function applySwap(holdings: Holdings, sell: HoldingKey, buy: HoldingKey, sold: bigint, received: bigint): Holdings {
   const next = { ...holdings };
   next[sell] = next[sell] > sold ? next[sell] - sold : ZERO;
   next[buy] += received;
   return next;
 }
 
-/** One asset amount in value-asset (USDG) units at the pool's mid price. */
-export function valueOf(asset: AssetKey, units: bigint, tokens: VenueTokens, sqrtPriceX96: bigint): bigint {
+/**
+ * One holding in value-asset (USDG) units at the pool's mid price. REACTOR shares are first turned into the
+ * vault's asset at `vault`'s share price; without it they count as 0 (never more than is known).
+ */
+export function valueOf(asset: HoldingKey, units: bigint, tokens: VenueTokens, sqrtPriceX96: bigint, vault?: VaultRate | null): bigint {
+  if (asset === REACTOR_HOLDING) {
+    if (!vault) return ZERO;
+    return valueOf(vault.asset, sharesToAssets(units, vault), tokens, sqrtPriceX96);
+  }
   if (asset === VALUE_ASSET) return units;
   return midAmountOut(tokens[asset], tokens[VALUE_ASSET], units, sqrtPriceX96);
 }
 
-export function holdingsValue(holdings: Holdings, tokens: VenueTokens, sqrtPriceX96: bigint): bigint {
-  return (Object.keys(holdings) as AssetKey[]).reduce((sum, a) => sum + valueOf(a, holdings[a], tokens, sqrtPriceX96), ZERO);
+export function holdingsValue(holdings: Holdings, tokens: VenueTokens, sqrtPriceX96: bigint, vault?: VaultRate | null): bigint {
+  return (Object.keys(holdings) as HoldingKey[]).reduce((sum, a) => sum + valueOf(a, holdings[a], tokens, sqrtPriceX96, vault), ZERO);
 }
 
 export type ProposalInput = {
-  sell: AssetKey;
-  buy: AssetKey;
+  sell: HoldingKey;
+  buy: HoldingKey;
   /** The configuration's capital asset (THE AEGIS does not apply the exposure limit to a swap buying it). */
   capitalAsset: AssetKey;
   sellAmount: bigint;
@@ -131,6 +159,13 @@ export type ProposalInput = {
   /** The capital's value when the execution started, in USDG units. */
   startingValue: bigint;
   tokens: VenueTokens;
+  /** THE REACTOR's share price, needed to value REACTOR shares. */
+  vault?: VaultRate | null;
+  /**
+   * THE REACTOR vault action: the vault's own share price gives the reference amount, the minimum is the preview
+   * itself (ERC-4626 deposit/redeem take no minimum), and `vaultProblem` says why the vault cannot be used, if so.
+   */
+  vaultAction?: { referenceBuyAmount: bigint; problem: string | null } | null;
 };
 
 /**
@@ -138,20 +173,25 @@ export type ProposalInput = {
  * minimum is received and the network fee (valued at the reference price) is paid.
  */
 export function buildProposedSwap(p: ProposalInput): ProposedSwap {
-  const minBuy = minBuyAmount(p.quotedBuyAmount, p.maxSlippageBps);
+  const vaultAction = p.vaultAction ?? null;
+  const minBuy = vaultAction ? p.quotedBuyAmount : minBuyAmount(p.quotedBuyAmount, p.maxSlippageBps);
   const after = applySwap(p.holdings, p.sell, p.buy, p.sellAmount, minBuy);
   const fee = valueOf("ETH", p.estimatedGasFeeWei, p.tokens, p.sqrtPriceX96);
-  const gross = holdingsValue(after, p.tokens, p.sqrtPriceX96);
+  const gross = holdingsValue(after, p.tokens, p.sqrtPriceX96, p.vault);
   const valueAfter = gross > fee ? gross - fee : ZERO;
-  const buyValue = valueOf(p.buy, after[p.buy], p.tokens, p.sqrtPriceX96);
+  const buyValue = valueOf(p.buy, after[p.buy], p.tokens, p.sqrtPriceX96, p.vault);
   return {
+    kind: vaultAction ? "vault" : "swap",
+    vaultProblem: vaultAction?.problem ?? null,
     sellAsset: p.sell,
     buyAsset: p.buy,
     capitalAsset: p.capitalAsset,
     sellAmount: p.sellAmount,
     quotedBuyAmount: p.quotedBuyAmount,
     minBuyAmount: minBuy,
-    referenceBuyAmount: midAmountOut(p.tokens[p.sell], p.tokens[p.buy], p.sellAmount, p.sqrtPriceX96),
+    referenceBuyAmount: vaultAction
+      ? vaultAction.referenceBuyAmount
+      : midAmountOut(p.tokens[p.sell as AssetKey], p.tokens[p.buy as AssetKey], p.sellAmount, p.sqrtPriceX96),
     estimatedGasFeeWei: p.estimatedGasFeeWei,
     freshBalances: p.freshBalances,
     valuation: {
@@ -176,15 +216,20 @@ export function encodeSwap(
   recipient: Address,
   deadline: bigint,
 ): SwapCall {
-  const buyEth = swap.buyAsset === "ETH";
+  if (swap.sellAsset === REACTOR_HOLDING || swap.buyAsset === REACTOR_HOLDING) {
+    throw new Error("THE REACTOR's vault actions are not swaps.");
+  }
+  const sellAsset = swap.sellAsset;
+  const buyAsset = swap.buyAsset;
+  const buyEth = buyAsset === "ETH";
   const calls: Hex[] = [
     encodeFunctionData({
       abi: routerAbi,
       functionName: "exactInputSingle",
       args: [
         {
-          tokenIn: tokens[swap.sellAsset],
-          tokenOut: tokens[swap.buyAsset],
+          tokenIn: tokens[sellAsset],
+          tokenOut: tokens[buyAsset],
           fee: venue.fee,
           recipient: buyEth ? ROUTER_ADDRESS_THIS : recipient,
           amountIn: swap.sellAmount,

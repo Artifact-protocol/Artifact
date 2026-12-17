@@ -2,7 +2,7 @@ import { formatUnits } from "viem";
 import type { ArtifactKey } from "@/artifacts/module";
 import { getPercentLimit, type PercentLimitKey } from "@/config/aegis";
 import { getArtifact } from "@/config/artifacts";
-import { ASSET_KEYS, getAsset, isAssetKey, type AssetKey } from "@/config/assets";
+import { ASSET_KEYS, getAsset, isAssetKey, type AssetKey, type HoldingKey } from "@/config/assets";
 import {
   ALLOCATION_IMPOSSIBLE_NOTE,
   ALLOCATION_NO_CHANGE_NOTE,
@@ -169,17 +169,30 @@ function compose(p: Parts, exitRule?: ExitRule): EchoDefinition {
   return definition;
 }
 
-/** Keeps the workflow steps that are still valid with the new starting holdings; returns the 1-based dropped ones. */
+/** The vault asset of THE REACTOR steps in a workflow, or null when it has none. */
+export function vaultAssetOf(steps: readonly WorkflowStep[]): AssetKey | null {
+  for (const step of steps) {
+    if (step.action === "DEPOSIT" && isAssetKey(step.sell)) return step.sell;
+    if (step.action === "WITHDRAW" && isAssetKey(step.buy)) return step.buy;
+  }
+  return null;
+}
+
+/**
+ * Keeps the workflow steps that are still valid with the new starting holdings; returns the 1-based dropped ones.
+ * THE REACTOR steps stay valid while `reactorAsset` is set (by default: the original steps' vault asset).
+ */
 export function fitWorkflow(
   steps: readonly WorkflowStep[],
   capitalAsset: AssetKey,
   targets: AllocationTargets | null,
+  reactorAsset: AssetKey | null = vaultAssetOf(steps),
 ): { steps: WorkflowStep[]; dropped: number[] } {
   const start = startingHoldings(capitalAsset, targets);
   const kept: WorkflowStep[] = [];
   const dropped: number[] = [];
   steps.forEach((step, i) => {
-    const check = parseWorkflow(workflowToInput([...kept, step]), start);
+    const check = parseWorkflow(workflowToInput([...kept, step]), start, { reactorAsset });
     if (check.ok) kept.push(step);
     else dropped.push(i + 1);
   });
@@ -303,7 +316,7 @@ function limitsEqual(a: RiskLimits, b: RiskLimits): boolean {
 
 /** Every asset the configuration holds besides its capital asset at some point (after the split or a step). */
 export function otherHoldings(capitalAsset: AssetKey, targets: AllocationTargets | null, steps: readonly WorkflowStep[]): AssetKey[] {
-  const held = new Set(startingHoldings(capitalAsset, targets));
+  const held = new Set<HoldingKey>(startingHoldings(capitalAsset, targets));
   for (const step of steps) held.add(step.buy);
   return ASSET_KEYS.filter((a) => a !== capitalAsset && held.has(a));
 }
@@ -339,14 +352,16 @@ function alternativeExit(p: Parts, market: MarketSnapshot): RealityDraft {
   if (market.ethPriceUsdg === null) return unavailable(3, "ALTERNATIVE_EXIT", NO_PRICE_NOTE);
   const held = others[0];
   const changes: string[] = [];
-  const withoutExits = p.steps.filter((s) => s.buy !== p.capital.asset);
+  // A swap back into the capital asset is an exit; THE REACTOR withdrawals are kept.
+  const isExit = (s: WorkflowStep) => s.action === "SWAP" && s.buy === p.capital.asset;
+  const withoutExits = p.steps.filter((s) => !isExit(s));
   p.steps.forEach((s, i) => {
-    if (s.buy === p.capital.asset) {
+    if (isExit(s)) {
       changes.push(`Replaced workflow step ${shownStep(p, i + 1)} (${describeStep(workflowToInput([s])[0])}) with the simulated exit rule.`);
     }
   });
-  const fitted = fitWorkflow(withoutExits, p.capital.asset, p.targets);
-  const keptOriginalNumbers = p.steps.map((s, i) => (s.buy !== p.capital.asset ? i + 1 : 0)).filter((n) => n > 0);
+  const fitted = fitWorkflow(withoutExits, p.capital.asset, p.targets, vaultAssetOf(p.steps));
+  const keptOriginalNumbers = p.steps.map((s, i) => (!isExit(s) ? i + 1 : 0)).filter((n) => n > 0);
   for (const n of fitted.dropped) {
     const originalNumber = keptOriginalNumbers[n - 1];
     changes.push(...droppedChanges(p, [originalNumber], "it depended on a replaced step."));
@@ -403,8 +418,8 @@ function optimized(p: Parts, owned: readonly ArtifactKey[], market: MarketSnapsh
   for (const key of s.added) changes.push(`Added ${getArtifact(key).name}.`);
   const sameSplit = p.targets !== null && ASSET_KEYS.every((a) => p.targets![a] === s.targets[a]);
   if (!sameSplit) changes.push(`Split: ${splitText(p.targets, p.capital.asset)} → ${targetsSummary(s.targets)}`);
-  const fitted = fitWorkflow(p.steps, p.capital.asset, s.targets);
-  changes.push(...droppedChanges(p, fitted.dropped, "it sells an asset this split does not give a share."));
+  const fitted = fitWorkflow(p.steps, p.capital.asset, s.targets, s.artifacts.includes("REACTOR") ? vaultAssetOf(p.steps) : null);
+  changes.push(...droppedChanges(p, fitted.dropped, "it sells an asset this split does not give a share, or needs THE REACTOR."));
   const definition = compose({ ...p, artifacts: s.artifacts, targets: s.targets, steps: fitted.steps });
   return {
     position: 5,

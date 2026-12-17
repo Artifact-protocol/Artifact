@@ -1,10 +1,20 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { YIELD_INTEGRATIONS } from "@/config/reactor";
 import type { ArtifactKey } from "@/artifacts/module";
 import { ARTIFACT_KEYS } from "@/config/artifacts";
 import { parseAllocation } from "./allocation";
 import { checkCompatibility } from "./compatibility";
 import { DEFAULT_RISK_LIMITS } from "./risk-limits";
 import { optimize, searchAll, seededRandom, targetsSummary, type OptimizerInput } from "./singularity";
+
+// These tests describe a network without a yield integration; a test that needs
+// THE REACTOR turned on sets YIELD_INTEGRATIONS.testnet itself.
+const yieldIntegrationsAtStart = { ...YIELD_INTEGRATIONS };
+beforeEach(() => {
+  YIELD_INTEGRATIONS.testnet = null;
+  YIELD_INTEGRATIONS.mainnet = null;
+});
+afterEach(() => Object.assign(YIELD_INTEGRATIONS, yieldIntegrationsAtStart));
 
 const GWEI = BigInt(1_000_000_000);
 const ONE_ETH = BigInt(10) ** BigInt(18);

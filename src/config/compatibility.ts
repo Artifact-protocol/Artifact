@@ -3,7 +3,7 @@ import type { ArtifactKey } from "@/artifacts/module";
 /**
  * Compatibility rules between the Genesis artifacts ("Balanced" option).
  * The whitepaper asks Quantum Forge to combine only "compatible" artifacts but does not define
- * the rules, so the project owner chose these. A combination is compatible only if every rule holds.
+ * the rules, so ARTIFACT chose these. A combination is compatible only if every rule holds.
  *
  * Rule ids are stable: they are returned by the API and may be stored later, so never rename one.
  */

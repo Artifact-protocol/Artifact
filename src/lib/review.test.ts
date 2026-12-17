@@ -200,6 +200,7 @@ describe("reviewInputFromView", () => {
         steps: [{ action: "SWAP", sell: "ETH", buy: "USDG", percentBps: 5_000 }],
         limits: { ...DEFAULT_RISK_LIMITS, maxDrawdownBps: 500 },
         limitsSource: "aegis",
+        reactor: null,
       },
     });
   });

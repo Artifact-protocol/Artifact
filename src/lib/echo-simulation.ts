@@ -1,6 +1,6 @@
 import { formatUnits } from "viem";
 import type { StoredResultInfo } from "@/lib/echo-result";
-import { ASSET_KEYS, getAsset, isAssetKey, type AssetKey } from "@/config/assets";
+import { ASSET_KEYS, getAsset, isAssetKey, REACTOR_HOLDING, type AssetKey, type HoldingKey } from "@/config/assets";
 import { activeNetworkKey, type NetworkKey } from "@/config/networks";
 import { SIMULATION_TIMELINE_BUCKET_MS } from "@/config/echo";
 import { STEP_PERCENT_MAX_BPS } from "@/config/gauntlet";
@@ -20,6 +20,7 @@ import {
   valueOf,
   VALUE_ASSET,
   type Holdings,
+  type VaultRate,
   type VenueTokens,
 } from "@/lib/execution";
 import { differenceBps } from "@/lib/performance";
@@ -36,7 +37,15 @@ import { readStoredWorkflow } from "@/lib/workflow";
  * liquidity at that moment, and THE AEGIS checks it exactly as it checks a real swap; a swap it would stop is not
  * simulated and the remaining steps stop. Alternative Exit then checks its exit rule at every later price point.
  * Nothing here sends a transaction.
+ *
+ * THE REACTOR (kept simple and honest): a deposit or withdrawal is simulated with its network fee and
+ * checked by THE AEGIS like a real one, at a fixed share price of 1 share = 1 unit of the vault's asset. Vault earnings
+ * are not simulated, so a REACTOR position keeps its value at entry. A simulated Machine starts without a REACTOR
+ * position, so a withdrawal with nothing to withdraw is skipped (as in real execution).
  */
+
+/** Quantum Echo's fixed REACTOR share price: vault earnings are not simulated. */
+export const SIMULATED_VAULT_RATE: VaultRate = { asset: "USDG", assets: BigInt(1), shares: BigInt(1) };
 
 const ZERO = BigInt(0);
 const ONE = BigInt(1);
@@ -127,8 +136,9 @@ export type SimulatedSwap = {
   /** 1-based; the exit swap comes after the plan's steps. */
   number: number;
   source: "prism" | "gauntlet" | "exit";
-  sell: AssetKey;
-  buy: AssetKey;
+  /** REACTOR = THE REACTOR's vault: a deposit buys it, a withdrawal sells it. */
+  sell: HoldingKey;
+  buy: HoldingKey;
   at: Date;
   /** "filled": simulated; "stopped": THE AEGIS would stop it, so nothing was swapped. */
   status: "filled" | "stopped";
@@ -272,6 +282,7 @@ function trade(
     holdings,
     startingValue,
     tokens: pool.tokens,
+    vault: SIMULATED_VAULT_RATE,
   });
   const reference = proposal.referenceBuyAmount;
   const shortfall = reference > estimate.amountOut ? reference - estimate.amountOut : ZERO;
@@ -322,9 +333,68 @@ function swapCost(pool: PoolModel, req: TradeRequest, poolFee: bigint, shortfall
   return { poolFee: poolFeeValue, priceImpact: below - poolFeeValue, network: valueOf("ETH", req.totalFeeWei, pool.tokens, sqrtPriceX96) };
 }
 
+/**
+ * THE REACTOR deposit or withdrawal in simulation: 1 share = 1 unit of the vault's asset, no pool fee, the
+ * network fee of the step's transactions; checked by THE AEGIS like a real one (a vault action, with no vault problem).
+ */
+function vaultTrade(
+  parts: Parts,
+  pool: PoolModel,
+  holdings: Holdings,
+  market: Market,
+  startingValue: bigint,
+  at: Date,
+  req: { number: number; sell: HoldingKey; buy: HoldingKey; amount: bigint; mainFeeWei: bigint; totalFeeWei: bigint },
+): { swap: SimulatedSwap; holdings: Holdings } {
+  const proposal = buildProposedSwap({
+    sell: req.sell,
+    buy: req.buy,
+    capitalAsset: parts.capital.asset,
+    sellAmount: req.amount,
+    quotedBuyAmount: req.amount,
+    maxSlippageBps: parts.limits.maxSlippageBps,
+    sqrtPriceX96: market.sqrtPriceX96,
+    estimatedGasFeeWei: req.mainFeeWei,
+    freshBalances: { sellAsset: holdings[req.sell], eth: req.mainFeeWei },
+    holdings,
+    startingValue,
+    tokens: pool.tokens,
+    vault: SIMULATED_VAULT_RATE,
+    vaultAction: { referenceBuyAmount: req.amount, problem: null },
+  });
+  const { violations } = checkTransaction(parts.limits, proposal);
+  const base = { number: req.number, source: "gauntlet" as const, sell: req.sell, buy: req.buy, at, shortfallBps: 0, poolFee: ZERO };
+  if (violations.length > 0) {
+    return {
+      swap: {
+        ...base,
+        status: "stopped",
+        sold: ZERO,
+        received: ZERO,
+        networkFeeWei: ZERO,
+        cost: { poolFee: ZERO, priceImpact: ZERO, network: ZERO },
+        violations: violations.map((v) => v.message),
+      },
+      holdings,
+    };
+  }
+  return {
+    swap: {
+      ...base,
+      status: "filled",
+      sold: req.amount,
+      received: req.amount,
+      networkFeeWei: req.totalFeeWei,
+      cost: { poolFee: ZERO, priceImpact: ZERO, network: valueOf("ETH", req.totalFeeWei, pool.tokens, market.sqrtPriceX96) },
+      violations: [],
+    },
+    holdings: applySwap(holdings, req.sell, req.buy, req.amount, req.amount),
+  };
+}
+
 /** Holdings value less the network fees paid so far, both at the same pool price; never below 0. */
 function netValue(holdings: Holdings, feesWei: bigint, tokens: VenueTokens, sqrtPriceX96: bigint): bigint {
-  const gross = holdingsValue(holdings, tokens, sqrtPriceX96);
+  const gross = holdingsValue(holdings, tokens, sqrtPriceX96, SIMULATED_VAULT_RATE);
   const fees = valueOf("ETH", feesWei, tokens, sqrtPriceX96);
   return gross > fees ? gross - fees : ZERO;
 }
@@ -371,12 +441,32 @@ export function simulateReality(input: SimulationInput): SimulationOutcome {
   );
   for (const step of plan.steps) {
     const fees = step.transactions.map((t) => t.feeWei ?? ZERO);
+    if (step.action !== "SWAP") {
+      const amount = sellUnitsFor(step, holdings);
+      if (step.action === "WITHDRAW" && amount <= ZERO) continue; // nothing to withdraw, as in real execution
+      const mainTx = step.transactions.findIndex((t) => t.kind !== "approval");
+      const vault = vaultTrade(parts, pool, holdings, market, startingValue, entryAt, {
+        number: step.number,
+        sell: step.sell,
+        buy: step.buy,
+        amount,
+        mainFeeWei: mainTx >= 0 ? fees[mainTx] : ZERO,
+        totalFeeWei: fees.reduce((a, b) => a + b, ZERO),
+      });
+      swaps.push(vault.swap);
+      holdings = vault.holdings;
+      if (vault.swap.status === "stopped") {
+        planStopped = true;
+        break;
+      }
+      continue;
+    }
     const swapTx = step.transactions.findIndex((t) => t.kind === "swap");
     const result = trade(pool, parts, holdings, market, startingValue, entryAt, {
       number: step.number,
       source: step.source,
-      sell: step.sell,
-      buy: step.buy,
+      sell: step.sell as AssetKey,
+      buy: step.buy as AssetKey,
       sellAmount: sellUnitsFor(step, holdings),
       swapFeeWei: swapTx >= 0 ? fees[swapTx] : ZERO,
       totalFeeWei: fees.reduce((a, b) => a + b, ZERO),
@@ -493,8 +583,8 @@ export function simulateReality(input: SimulationInput): SimulationOutcome {
 export type SimulatedSwapView = {
   number: number;
   source: SimulatedSwap["source"];
-  sell: AssetKey;
-  buy: AssetKey;
+  sell: HoldingKey;
+  buy: HoldingKey;
   at: string;
   status: SimulatedSwap["status"];
   sold: string;
@@ -516,7 +606,7 @@ export type RealitySimulationView =
       swaps: SimulatedSwapView[];
       planStopped: boolean;
       exit: { triggered: boolean; at: string | null; side: "take-profit" | "stop-loss" | null } | null;
-      holdings: { asset: AssetKey; amount: string }[];
+      holdings: { asset: HoldingKey; amount: string }[];
       networkFeesEth: string;
       /** USDG, at the pool price (not an oracle). */
       startingValue: string;
@@ -540,7 +630,9 @@ export type SimulationComparisonView = {
   timeline: { at: string; value: number }[];
 };
 
-const units = (asset: AssetKey, amount: bigint, network: NetworkKey) => formatUnits(amount, getAsset(asset, network).decimals);
+/** Simulated REACTOR units are units of the vault's asset (SIMULATED_VAULT_RATE). */
+const units = (asset: HoldingKey, amount: bigint, network: NetworkKey) =>
+  formatUnits(amount, getAsset(asset === REACTOR_HOLDING ? SIMULATED_VAULT_RATE.asset : asset, network).decimals);
 
 function percentText(bps: number): string {
   return (bps / 100).toFixed(2);
@@ -573,7 +665,9 @@ export function toSimulationView(outcome: SimulationOutcome, network: NetworkKey
     exit: outcome.exit
       ? { triggered: outcome.exit.triggered, at: outcome.exit.at?.toISOString() ?? null, side: outcome.exit.side }
       : null,
-    holdings: ASSET_KEYS.filter((a) => outcome.holdings[a] > ZERO).map((a) => ({ asset: a, amount: units(a, outcome.holdings[a], network) })),
+    holdings: [...ASSET_KEYS, REACTOR_HOLDING]
+      .filter((a) => outcome.holdings[a] > ZERO)
+      .map((a) => ({ asset: a, amount: units(a, outcome.holdings[a], network) })),
     networkFeesEth: formatUnits(outcome.networkFeesWei, 18),
     startingValue: usdg(outcome.startingValue),
     value: usdg(outcome.value),

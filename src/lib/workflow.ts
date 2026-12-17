@@ -1,6 +1,7 @@
-import { ASSET_KEYS, isAssetKey, type AssetKey } from "@/config/assets";
+import { ASSET_KEYS, isAssetKey, REACTOR_HOLDING, type AssetKey, type HoldingKey } from "@/config/assets";
 import {
   DEFAULT_STEP_PERCENT,
+  isVaultAction,
   isWorkflowAction,
   MAX_WORKFLOW_STEPS,
   STEP_PERCENT_MAX_BPS,
@@ -16,14 +17,24 @@ import { formatBps } from "@/lib/risk-limits";
  */
 export type WorkflowStep = {
   action: WorkflowAction;
-  sell: AssetKey;
-  buy: AssetKey;
+  /**
+   * SWAP: two different supported assets. THE REACTOR's vault steps are stored in one fixed form:
+   * DEPOSIT sells the vault's asset (USDG) and buys "REACTOR" (vault shares); WITHDRAW sells "REACTOR" and buys the
+   * vault's asset. See vaultStepAssets.
+   */
+  sell: HoldingKey;
+  buy: HoldingKey;
   /** Share of the configuration's holding of `sell` at this step, in basis points (100–10000). */
   percentBps: number;
 };
 
 /** A step as a person types it in the Forge ("50", "12.5"). */
-export type WorkflowStepInput = { action: WorkflowAction; sell: AssetKey; buy: AssetKey; percent: string };
+export type WorkflowStepInput = { action: WorkflowAction; sell: HoldingKey; buy: HoldingKey; percent: string };
+
+/** The fixed sell/buy of THE REACTOR's vault steps for a vault whose asset is `asset`. */
+export function vaultStepAssets(action: "DEPOSIT" | "WITHDRAW", asset: AssetKey): { sell: HoldingKey; buy: HoldingKey } {
+  return action === "DEPOSIT" ? { sell: asset, buy: REACTOR_HOLDING } : { sell: REACTOR_HOLDING, buy: asset };
+}
 
 /** How the steps are stored in FinancialConfiguration.definition.workflow, in order. */
 export type StoredWorkflow = { steps: WorkflowStep[] };
@@ -57,7 +68,7 @@ export function parseStepPercent(raw: unknown): { ok: true; bps: number } | { ok
 }
 
 /** Applies one step to the set of held assets: the bought asset is held after it; selling 100% empties the sold one. */
-function applyStep(held: Set<AssetKey>, step: Pick<WorkflowStep, "sell" | "buy" | "percentBps">): void {
+function applyStep(held: Set<HoldingKey>, step: Pick<WorkflowStep, "sell" | "buy" | "percentBps">): void {
   held.add(step.buy);
   if (step.percentBps >= STEP_PERCENT_MAX_BPS) held.delete(step.sell);
 }
@@ -72,11 +83,15 @@ function applyStep(held: Set<AssetKey>, step: Pick<WorkflowStep, "sell" | "buy" 
  * An empty list is valid and means no workflow.
  * `firstStepNumber` is the number shown for the first step in messages: 2 when the locked "Apply PRISM split"
  * step comes first in the Forge (see workflowFirstStepNumber). `step` in each error stays 0-based.
+ * `reactorAsset` is the asset of THE REACTOR's vault when the Machine has THE REACTOR and the network has a
+ * yield integration; only then are DEPOSIT and WITHDRAW steps allowed. A WITHDRAW step redeems a share of the
+ * Machine's REACTOR position (from earlier runs and earlier deposits), so it is allowed from the start; it is refused
+ * only after an earlier step withdrew 100%.
  */
 export function parseWorkflow(
   raw: unknown,
-  startingAssets: readonly AssetKey[],
-  { firstStepNumber = 1 }: { firstStepNumber?: number } = {},
+  startingAssets: readonly HoldingKey[],
+  { firstStepNumber = 1, reactorAsset = null }: { firstStepNumber?: number; reactorAsset?: AssetKey | null } = {},
 ): WorkflowCheck {
   if (!Array.isArray(raw)) {
     return { ok: false, errors: [{ step: null, field: "steps", error: "The workflow must be a list of steps." }] };
@@ -85,7 +100,8 @@ export function parseWorkflow(
   if (raw.length > MAX_WORKFLOW_STEPS) {
     errors.push({ step: null, field: "steps", error: `A workflow can have at most ${MAX_WORKFLOW_STEPS} steps.` });
   }
-  const held = new Set<AssetKey>(startingAssets);
+  const held = new Set<HoldingKey>(startingAssets);
+  if (reactorAsset) held.add(REACTOR_HOLDING);
   const steps: WorkflowStep[] = [];
   raw.slice(0, MAX_WORKFLOW_STEPS).forEach((value, index) => {
     const n = index + firstStepNumber;
@@ -94,6 +110,15 @@ export function parseWorkflow(
       return;
     }
     const input = value as Record<string, unknown>;
+    if (isVaultAction(input.action)) {
+      const vault = parseVaultStep(input, input.action, index, n, held, reactorAsset);
+      errors.push(...vault.errors);
+      if (vault.step) {
+        if (vault.errors.length === 0) steps.push(vault.step);
+        applyStep(held, vault.step);
+      }
+      return;
+    }
     const stepErrors: WorkflowError[] = [];
     if (!isWorkflowAction(input.action)) {
       stepErrors.push({ step: index, field: "action", error: `Step ${n}: choose a supported action.` });
@@ -133,6 +158,47 @@ export function parseWorkflow(
   return errors.length > 0 ? { ok: false, errors } : { ok: true, steps };
 }
 
+/**
+ * One THE REACTOR vault step. Its sell/buy are fixed by the action (vaultStepAssets); what the request sends for
+ * them is ignored. Returns the step to follow the holdings with (also when only its percentage is wrong).
+ */
+function parseVaultStep(
+  input: Record<string, unknown>,
+  action: "DEPOSIT" | "WITHDRAW",
+  index: number,
+  n: number,
+  held: Set<HoldingKey>,
+  reactorAsset: AssetKey | null,
+): { errors: WorkflowError[]; step: WorkflowStep | null } {
+  if (!reactorAsset) {
+    return {
+      errors: [
+        {
+          step: index,
+          field: "action",
+          error: `Step ${n}: deposit and withdraw need THE REACTOR in this Machine and a yield integration on this network.`,
+        },
+      ],
+      step: null,
+    };
+  }
+  const errors: WorkflowError[] = [];
+  const { sell, buy } = vaultStepAssets(action, reactorAsset);
+  const percent = parseStepPercent(input.percent);
+  if (!percent.ok) errors.push({ step: index, field: "percent", error: `Step ${n}: ${percent.error.charAt(0).toLowerCase()}${percent.error.slice(1)}` });
+  if (!held.has(sell)) {
+    errors.push({
+      step: index,
+      field: "action",
+      error:
+        action === "DEPOSIT"
+          ? `Step ${n} deposits ${sell}, but the Machine holds no ${sell} at that point. Swap into ${sell} in an earlier step or give it a share with THE PRISM.`
+          : `Step ${n} withdraws from THE REACTOR, but an earlier step already withdrew all of the Machine's REACTOR position.`,
+    });
+  }
+  return { errors, step: { action, sell, buy, percentBps: percent.ok ? percent.bps : 0 } };
+}
+
 export function toStoredWorkflow(steps: WorkflowStep[]): StoredWorkflow {
   return { steps: steps.map((s) => ({ ...s })) };
 }
@@ -146,12 +212,21 @@ export function readStoredWorkflow(stored: unknown): WorkflowStep[] | null {
   for (const value of raw) {
     if (!value || typeof value !== "object") return null;
     const s = value as Record<string, unknown>;
-    if (!isWorkflowAction(s.action) || !isAssetKey(s.sell) || !isAssetKey(s.buy) || s.sell === s.buy) return null;
+    if (!isWorkflowAction(s.action)) return null;
+    if (isVaultAction(s.action)) {
+      // THE REACTOR vault steps: only their fixed form, for a supported asset.
+      const asset = s.action === "DEPOSIT" ? s.sell : s.buy;
+      if (!isAssetKey(asset)) return null;
+      const fixed = vaultStepAssets(s.action, asset);
+      if (s.sell !== fixed.sell || s.buy !== fixed.buy) return null;
+    } else if (!isAssetKey(s.sell) || !isAssetKey(s.buy) || s.sell === s.buy) {
+      return null;
+    }
     const bps = s.percentBps;
     if (typeof bps !== "number" || !Number.isInteger(bps) || bps < STEP_PERCENT_MIN_BPS || bps > STEP_PERCENT_MAX_BPS) {
       return null;
     }
-    steps.push({ action: s.action, sell: s.sell, buy: s.buy, percentBps: bps });
+    steps.push({ action: s.action, sell: s.sell as HoldingKey, buy: s.buy as HoldingKey, percentBps: bps });
   }
   return steps;
 }
@@ -164,9 +239,10 @@ export function workflowToInput(steps: WorkflowStep[]): WorkflowStepInput[] {
  * A sensible new step to add after `steps`: swap DEFAULT_STEP_PERCENT of the asset held last (the latest bought,
  * or a starting asset) into another supported asset.
  */
-export function nextStepInput(startingAssets: readonly AssetKey[], steps: readonly WorkflowStepInput[]): WorkflowStepInput {
+export function nextStepInput(startingAssets: readonly HoldingKey[], steps: readonly WorkflowStepInput[]): WorkflowStepInput {
   const last = steps.at(-1);
-  const sell = last && isAssetKey(last.buy) ? last.buy : (startingAssets[0] ?? ASSET_KEYS[0]);
+  const firstAsset = startingAssets.find(isAssetKey) ?? ASSET_KEYS[0];
+  const sell = last && isAssetKey(last.buy) ? last.buy : firstAsset;
   const buy = ASSET_KEYS.find((asset) => asset !== sell) ?? sell;
   return { action: "SWAP", sell, buy, percent: DEFAULT_STEP_PERCENT };
 }
@@ -180,8 +256,10 @@ export function moveStep<T>(steps: readonly T[], from: number, to: number): T[] 
   return next;
 }
 
-/** One line for a step: "Swap 50% of the configuration's USDG into ETH". */
-export function describeStep(step: Pick<WorkflowStepInput, "sell" | "buy" | "percent">): string {
+/** One line for a step: "Swap 50% of the Machine's USDG into ETH", "Deposit 50% of the Machine's USDG into THE REACTOR". */
+export function describeStep(step: Pick<WorkflowStepInput, "action" | "sell" | "buy" | "percent">): string {
+  if (step.action === "DEPOSIT") return `Deposit ${step.percent}% of the Machine's ${step.sell} into THE REACTOR`;
+  if (step.action === "WITHDRAW") return `Withdraw ${step.percent}% of the Machine's REACTOR position as ${step.buy}`;
   return `Swap ${step.percent}% of the Machine's ${step.sell} into ${step.buy}`;
 }
 

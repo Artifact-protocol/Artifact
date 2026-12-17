@@ -16,6 +16,21 @@ export type AssetKey = "ETH" | "USDG";
 
 export const ASSET_KEYS: readonly AssetKey[] = ["ETH", "USDG"];
 
+/**
+ * What a Machine can hold while it executes: a supported asset, or "REACTOR" = shares of THE REACTOR's yield vault
+ *. REACTOR shares are not an asset: they cannot be capital or PRISM targets and are never swapped; only
+ * THE REACTOR's Deposit and Withdraw workflow steps create and redeem them (src/config/reactor.ts).
+ */
+export type HoldingKey = AssetKey | "REACTOR";
+
+export const REACTOR_HOLDING = "REACTOR" as const;
+
+export const HOLDING_KEYS: readonly HoldingKey[] = [...ASSET_KEYS, REACTOR_HOLDING];
+
+export function isHoldingKey(value: unknown): value is HoldingKey {
+  return typeof value === "string" && (HOLDING_KEYS as readonly string[]).includes(value);
+}
+
 export type SupportedAsset = {
   key: AssetKey;
   symbol: string;

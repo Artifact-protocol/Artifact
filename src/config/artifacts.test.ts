@@ -42,7 +42,7 @@ describe("Genesis Collection", () => {
   });
 
   it("marks the working modules available and keeps THE REACTOR in development", () => {
-    for (const a of GENESIS_ARTIFACTS) expect(a.module.status).toBe(a.key === "REACTOR" ? "in-development" : "available");
+    for (const a of GENESIS_ARTIFACTS) expect(a.module.status).toBe("available"); // THE REACTOR too; per network it can still be locked
   });
 
   it("keeps REACTOR's availability caveat", () => {

@@ -168,7 +168,7 @@ describe("holdings", () => {
     const prism = step({ source: "prism", sell: "USDG", buy: "ETH", percentBps: 4_000, sellAmount: { kind: "exact", units: BigInt(40) } });
     expect(sellUnitsFor(prism, h)).toBe(BigInt(40));
     h = applySwap(h, "USDG", "ETH", BigInt(40), BigInt(9));
-    expect(h).toEqual({ USDG: BigInt(60), ETH: BigInt(9) });
+    expect(h).toEqual({ USDG: BigInt(60), ETH: BigInt(9), REACTOR: BigInt(0) });
 
     const share = step({ sell: "ETH", buy: "USDG", percentBps: 5_000, sellAmount: { kind: "share", percentBps: 5_000, receivedInSteps: [1], knownUnits: BigInt(0) } });
     expect(sellUnitsFor(share, h)).toBe(BigInt(4));
@@ -176,7 +176,7 @@ describe("holdings", () => {
   });
 
   it("values holdings in USDG units at the pool price", () => {
-    expect(holdingsValue({ ETH: BigInt(10), USDG: BigInt(5) }, tokens, SQRT_P4)).toBe(BigInt(45));
+    expect(holdingsValue({ ETH: BigInt(10), USDG: BigInt(5), REACTOR: BigInt(0) }, tokens, SQRT_P4)).toBe(BigInt(45));
   });
 });
 
@@ -191,7 +191,7 @@ describe("buildProposedSwap", () => {
     sqrtPriceX96: SQRT_P4,
     estimatedGasFeeWei: BigInt(0),
     freshBalances: { sellAsset: BigInt(1_000), eth: BigInt(1_000) },
-    holdings: { USDG: BigInt(1_000), ETH: BigInt(0) },
+    holdings: { USDG: BigInt(1_000), ETH: BigInt(0), REACTOR: BigInt(0) },
     startingValue: BigInt(1_000),
     tokens,
   };
@@ -221,7 +221,7 @@ describe("buildProposedSwap", () => {
       sellAmount: BigInt(125),
       quotedBuyAmount: BigInt(500),
       freshBalances: { sellAsset: BigInt(125), eth: BigInt(1_000) },
-      holdings: { USDG: BigInt(500), ETH: BigInt(125) },
+      holdings: { USDG: BigInt(500), ETH: BigInt(125), REACTOR: BigInt(0) },
     });
     expect(back.capitalAsset).toBe("USDG");
     expect(checkTransaction(DEFAULT_RISK_LIMITS, back)).toEqual({ allowed: true, violations: [] });
@@ -235,7 +235,7 @@ describe("buildProposedSwap", () => {
       sellAmount: BigInt(62),
       quotedBuyAmount: BigInt(248),
       freshBalances: { sellAsset: BigInt(125), eth: BigInt(1_000) },
-      holdings: { USDG: BigInt(500), ETH: BigInt(125) },
+      holdings: { USDG: BigInt(500), ETH: BigInt(125), REACTOR: BigInt(0) },
     });
     expect(checkTransaction(DEFAULT_RISK_LIMITS, extractor).violations.map((v) => v.code)).toEqual(["EXPOSURE"]);
   });
